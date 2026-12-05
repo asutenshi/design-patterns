@@ -4,6 +4,7 @@ from typing import ClassVar, Self, cast, override
 from Src.Core.abstract_manager import AbstractManager
 from Src.Core.abstract_observer import AbstractObserver
 from Src.Core.common_validator import CommonValidator
+from Src.Core.event_type import EventType
 from Src.Dtos.event_dto import EventDto
 from Src.Logics.observer import Observer
 from Src.Models.log_model import LogModel
@@ -56,6 +57,8 @@ class LoggerManager(AbstractManager, AbstractObserver):
         :raises ArgumentsException: Если передан не ``EventDto``.
         """
         event = CommonValidator.validate_instance(event, EventDto, "event", "Ожидается событие")
+        if event.event_type == EventType.RECIPE_CLEANUP_REQUESTED:
+            return
         log = LogModel(
             period=event.period,
             subsystem=event.subsystem,

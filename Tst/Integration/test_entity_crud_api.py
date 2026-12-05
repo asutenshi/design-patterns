@@ -8,6 +8,7 @@ from Src.Core.entity_type import EntityType
 from Src.Core.named_entity import NamedEntity
 from Src.Core.response_format import ResponseFormat
 from Src.Logics.converter_factory import ConverterFactory
+from Src.Logics.logger_manager import LoggerManager
 from Src.Logics.storage_manager import StorageManager
 from Src.main import app
 from Src.Models.warehouse_model import WarehouseModel
@@ -401,9 +402,9 @@ def test_delete_entity_unreferenced_returns_no_content_and_removes_it(
     [
         (EntityType.NOMENCLATURE_GROUP, "Овощи"),
         (EntityType.RANGE, "грамм"),
-        (EntityType.NOMENCLATURE, "Свёкла"),
+        (EntityType.NOMENCLATURE, "Картофель"),
     ],
-    ids=["group_used_by_nomenclature", "base_range_used_by_kilogram", "raw_material_used_by_recipe"],
+    ids=["group_used_by_nomenclature", "base_range_used_by_kilogram", "raw_material_used_in_warehouse"],
 )
 def test_delete_entity_referenced_returns_conflict_and_keeps_it(
     client: TestClient, first_start_storage: StorageManager, entity_type: EntityType, name: str
@@ -503,3 +504,29 @@ def test_entity_routes_full_cycle_create_read_update_delete(client: TestClient):
     assert blocked.status_code == 409
     assert (item_deleted.status_code, group_deleted.status_code) == (204, 204)
     assert client.get(f"{_url(EntityType.NOMENCLATURE_GROUP)}/{group['id']}").status_code == 404
+
+
+def test_delete_ingredient_cleans_direct_and_nested_recipes(
+    client: TestClient, first_start_storage: StorageManager
+) -> None:
+    """Удаление моркови очищает прямые строки и основания, сохраняя карты и журнал очистки."""
+    # Подготовка
+    storage = first_start_storage
+    ingredient = _by_name(storage.nomenclatures, "Морковь")
+    recipes = storage.recipes
+    affected = storage.find_referrers(ingredient.id)
+    assert len(affected) == 3
+    assert any(recipe.name == "Борщ с говядиной" for recipe in recipes if recipe in affected)
+
+    # Действие
+    response = client.delete(_url(EntityType.NOMENCLATURE, ingredient))
+
+    # Проверка
+    assert response.status_code == 204
+    assert client.get(_url(EntityType.NOMENCLATURE, ingredient)).status_code == 404
+    assert storage.recipes == recipes
+    assert all(not item.contains(ingredient) for recipe in storage.recipes for item in recipe.items)
+    assert not storage.find_referrers(ingredient.id)
+    messages = [entry.message for entry in LoggerManager().logs if entry.message.startswith("Из состава рецепта")]
+    assert len(messages) == len(affected)
+    assert all(str(ingredient.id) in message for message in messages)

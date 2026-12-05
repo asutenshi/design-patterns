@@ -393,7 +393,7 @@ classDiagram
         +referrers: tuple~str~
     }
 
-    note for ReferencedEntityException "На сущность есть ссылки, удалять её или менять код нельзя (п. 3 домашнего задания). Описания ссылающихся сущностей — строки, чтобы исключения не зависели от моделей. Бросает EntityService в delete, put и patch по результату StorageManager.find_referrers()"
+    note for ReferencedEntityException "На сущность есть блокирующие ссылки. Описания ссылающихся сущностей — строки, чтобы исключения не зависели от моделей. Бросает EntityService в delete, put и patch по результату StorageManager.find_referrers()"
 
     class Exception {
         <<built-in>>
@@ -1316,6 +1316,11 @@ classDiagram
 
 ## Логирование, Наблюдатель, сортировка и табличный экспорт
 
+При удалении номенклатуры `EntityService` сначала проверяет блокирующие ссылки. Затем
+`RecipeCleanupObserver` по внутреннему событию готовит очищенные техкарты, включая вложенные
+основания. Хранилище применяет замены и удаление вместе, восстанавливая прежние данные и индекс
+при сбое. После успешного изменения `LoggerManager` получает событие очистки каждой карты.
+
 Логирование построено на шаблоне «Наблюдатель». Источники событий (`EntityService`, `StorageManager`,
 `SettingsManager` и HTTP-middleware в `Src/main.py`) не зависят от логгера: они формируют `EventDto`
 и передают его в `Observer.notify()`. `LoggerManager` наследует `AbstractManager` и `AbstractObserver`,
@@ -1350,6 +1355,8 @@ classDiagram
         ENTITY_CREATED
         ENTITY_UPDATED
         ENTITY_DELETED
+        RECIPE_CLEANUP_REQUESTED
+        RECIPES_CLEANED
         TRANSACTION_ADDED
         WEB_REQUEST
         WEB_ERROR
@@ -1398,6 +1405,12 @@ classDiagram
         +notify(event)$ None
         +clear()$ None
         +handlers()$ list~AbstractObserver~
+    }
+
+    class RecipeCleanupObserver {
+        +updates: list
+        +handle(event) None
+        -_clean_items(items, nomenclature) list
     }
 
     class LoggerManager {
@@ -1470,6 +1483,10 @@ classDiagram
     Observer o-- AbstractObserver : _handlers
     Observer ..> EventDto
     AbstractManager <|-- LoggerManager
+    AbstractObserver <|.. RecipeCleanupObserver
+    RecipeCleanupObserver --> StorageManager : находит затронутые карты
+    RecipeCleanupObserver ..> RecipeModel : готовит новые составы
+    EntityService ..> RecipeCleanupObserver : подписка на время удаления
     AbstractObserver <|.. LoggerManager
     LoggerManager o-- LogModel : _logs
     LoggerManager ..> Observer : подписка в load

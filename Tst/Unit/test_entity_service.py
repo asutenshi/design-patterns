@@ -5,8 +5,10 @@ import pytest
 from Src.Core.base_entity import BaseEntity
 from Src.Core.entity_type import EntityType
 from Src.Core.exception import ArgumentsException, ReferencedEntityException
+from Src.Core.named_entity import NamedEntity
 from Src.Logics.converter_factory import ConverterFactory
 from Src.Logics.entity_service import EntityService
+from Src.Logics.logger_manager import LoggerManager
 from Src.Logics.storage_manager import StorageManager
 from Src.Models.nomenclature_model import NomenclatureModel
 from Src.Models.range_model import RangeModel
@@ -567,3 +569,38 @@ def test_delete_other_type_id_raises_arguments_exception(first_start_storage: St
     # Действие и проверка
     with pytest.raises(ArgumentsException):
         service.delete(EntityType.NOMENCLATURE_GROUP, warehouse.id)
+
+
+def test_delete_ingredient_second_recipe_update_fails_restores_state(
+    first_start_storage: StorageManager, service: EntityService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ошибка после обновления второй карты восстанавливает составы, ссылки и список номенклатуры."""
+    # Подготовка
+    storage = first_start_storage
+    ingredient = next(item for item in storage.nomenclatures if item.name == "Морковь")
+    before = ConverterFactory().convert(storage.recipes)
+    referrers = storage.find_referrers(ingredient.id)
+    nomenclatures = storage.nomenclatures
+    logs = LoggerManager().logs
+    replace = storage.replace
+    calls = 0
+
+    def replace_and_fail(entity_type: EntityType, entity: NamedEntity, state: NamedEntity) -> None:
+        """Имитирует сбой после частичного применения пакета изменений."""
+        nonlocal calls
+        replace(entity_type, entity, state)
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("Сбой обновления состава")
+
+    monkeypatch.setattr(storage, "replace", replace_and_fail)
+
+    # Действие
+    with pytest.raises(RuntimeError, match="Сбой обновления состава"):
+        service.delete(EntityType.NOMENCLATURE, ingredient.id)
+
+    # Проверка
+    assert ConverterFactory().convert(storage.recipes) == before
+    assert storage.find_referrers(ingredient.id) == referrers
+    assert storage.nomenclatures == nomenclatures
+    assert LoggerManager().logs == logs
