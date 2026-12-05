@@ -490,7 +490,7 @@ def delete_entity(
     storage: Annotated[StorageManager, Depends(get_storage)],
     service: Annotated[EntityService, Depends(get_entity_service)],
 ) -> None:
-    """Удаляет сущность, если на неё никто не ссылается.
+    """Удаляет сущность при отсутствии блокирующих ссылок. Составы рецептов очищаются автоматически.
 
     :param entity_type: Тип сущности.
     :param entity_id: Код сущности.
