@@ -18,8 +18,11 @@ from Src.Dtos.event_dto import EventDto
 from Src.Logics.converter_factory import ConverterFactory
 from Src.Logics.deserializer_factory import DeserializerFactory
 from Src.Logics.observer import Observer
+from Src.Logics.recipe_cleanup_observer import RecipeCleanupObserver
 from Src.Logics.reference_scanner import ReferenceScanner
 from Src.Logics.storage_manager import StorageManager
+from Src.Models.nomenclature_model import NomenclatureModel
+from Src.Models.recipe_model import RecipeModel
 
 
 class EntityService:
@@ -33,11 +36,12 @@ class EntityService:
 
     - Все ссылки новой сущности должны вести на сущности хранилища (те же объекты), иначе ошибка аргумента.
     - Код (``id``) уникален во всём хранилище, среди сущностей всех типов.
-    - Удалить сущность или сменить ей код нельзя, пока на неё ссылаются другие сущности
+    - Удалить сущность или сменить ей код нельзя, пока есть блокирующие ссылки
       (``ReferencedEntityException``). Менять остальные поля можно: ссылающиеся сущности видят изменения,
       потому что сущность меняется на месте (``StorageManager.replace``), а не заменяется.
-    - Операция атомарна: все проверки идут до первого изменения коллекций, при ошибке хранилище не меняется.
-    - Каскадной пересборки снимков карт полуфабрикатов при правке сущностей пока нет.
+    - Проверки выполняются до изменения коллекций, при сбое применения очистки хранилище восстанавливает данные.
+      Сервис рассчитан на последовательное изменение хранилища.
+    - При удалении номенклатуры ссылки из состава карт очищаются наблюдателем, включая вложенные основания.
     """
 
     def __init__(
@@ -110,16 +114,19 @@ class EntityService:
         return self._update(entity_type, entity_id, data, merge=True)
 
     def delete(self, entity_type: EntityType, entity_id: uuid.UUID) -> None:
-        """Удаляет сущность из хранилища, если на неё никто не ссылается.
+        """Удаляет сущность при отсутствии блокирующих ссылок.
 
         :param entity_type: Тип сущности.
         :param entity_id: Код сущности.
         :raises ArgumentsException: Если аргументы некорректны или сущности нет.
-        :raises ReferencedEntityException: Если на сущность ссылаются другие сущности.
+        :raises ReferencedEntityException: Если на сущность есть блокирующие ссылки.
         """
         entity = self._get(entity_type, entity_id)
-        self._ensure_not_referenced(entity)
-        self._storage.remove(entity_type, entity)
+        if isinstance(entity, NomenclatureModel):
+            self._delete_nomenclature(entity)
+        else:
+            self._ensure_not_referenced(entity)
+            self._storage.remove(entity_type, entity)
         Observer.notify(
             EventDto(
                 event_type=EventType.ENTITY_DELETED,
@@ -129,6 +136,33 @@ class EntityService:
                 payload=entity,
             )
         )
+
+    def _delete_nomenclature(self, nomenclature: NomenclatureModel) -> None:
+        """Проверяет ссылки, запрашивает очистку через наблюдателя и применяет изменения."""
+        self._ensure_not_referenced(nomenclature, allow_recipe_ingredient_refs=True)
+        request = EventDto(
+            EventType.RECIPE_CLEANUP_REQUESTED,
+            LogSubsystem.CRUD,
+            "Подготовка очистки составов рецептов",
+            payload=nomenclature,
+        )
+        cleanup = RecipeCleanupObserver(self._storage, request)
+        Observer.add(cleanup)
+        try:
+            Observer.notify(request)
+        finally:
+            Observer.delete(cleanup)
+
+        self._storage.remove_with_recipe_updates(nomenclature, cleanup.updates)
+        for recipe, _ in cleanup.updates:
+            Observer.notify(
+                EventDto(
+                    EventType.RECIPES_CLEANED,
+                    LogSubsystem.CRUD,
+                    f"Из состава рецепта «{recipe.name}» удалена номенклатура «{nomenclature.name}» [{nomenclature.id}]",
+                    payload=recipe,
+                )
+            )
 
     def _get(self, entity_type: EntityType, entity_id: uuid.UUID) -> NamedEntity:
         """Возвращает сущность по типу и коду: операции требуют, чтобы она существовала.
@@ -225,12 +259,20 @@ class EntityService:
         if any(stored.id == entity.id for stored in self._storage.all_entities()):
             raise ArgumentsException("id", f"Код {entity.id} уже занят")
 
-    def _ensure_not_referenced(self, entity: NamedEntity) -> None:
-        """Проверяет, что на сущность никто не ссылается.
+    def _ensure_not_referenced(self, entity: NamedEntity, allow_recipe_ingredient_refs: bool = False) -> None:
+        """Проверяет, что на сущность нет блокирующих ссылок.
 
-        :raises ReferencedEntityException: Если на сущность ссылаются; в исключении описаны ссылающиеся сущности.
+        :param entity: Сущность, на которую проверяются ссылки.
+        :param allow_recipe_ingredient_refs: Разрешает ссылки в составе рецептов при удалении номенклатуры.
+        :raises ReferencedEntityException: Если на сущность есть блокирующие ссылки.
         """
         referrers = self._storage.find_referrers(entity.id)
+        if allow_recipe_ingredient_refs:
+            referrers = [
+                referrer
+                for referrer in referrers
+                if not isinstance(referrer, RecipeModel) or referrer.result.id == entity.id
+            ]
         if referrers:
             raise ReferencedEntityException(entity.id, [self._describe(referrer) for referrer in referrers])
 

@@ -1,6 +1,7 @@
 import json
 import uuid
 from collections.abc import Callable, Hashable
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -544,6 +545,32 @@ class StorageManager(AbstractManager):
         collection = self._entity_collections()[entity_type]
         collection.remove(collection.key_of(entity))
         self._unindex_references(entity)
+
+    def remove_with_recipe_updates(
+        self, nomenclature: NomenclatureModel, updates: list[tuple[RecipeModel, RecipeModel]]
+    ) -> None:
+        """Применяет очистку карт и удаляет позицию, восстанавливая данные и индекс при сбое."""
+        if not updates:
+            self.remove(EntityType.NOMENCLATURE, nomenclature)
+            return
+
+        original_recipes = [(recipe, copy(recipe)) for recipe, _ in updates]
+        original_referrers = {target: list(referrers) for target, referrers in self._referrers.items()}
+        collection = self._entity_collections()[EntityType.NOMENCLATURE]
+        original_nomenclatures = list(collection)
+        try:
+            for recipe, updated in updates:
+                self.replace(EntityType.RECIPE, recipe, updated)
+            self.remove(EntityType.NOMENCLATURE, nomenclature)
+        except Exception:
+            for recipe, original in original_recipes:
+                recipe.replace_state(original)
+            restored = UniqueCollection(self._KINDS[EntityType.NOMENCLATURE].key_func)
+            for item in original_nomenclatures:
+                restored.add(item)
+            self._entity_collections()[EntityType.NOMENCLATURE] = restored
+            self._referrers = original_referrers
+            raise
 
     def replace(self, entity_type: EntityType, entity: NamedEntity, state: NamedEntity) -> None:
         """Переносит в сущность хранилища состояние другой сущности, сама сущность остаётся тем же объектом.

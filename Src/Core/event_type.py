@@ -13,6 +13,10 @@ class EventType(Enum):
     ENTITY_UPDATED = "entity_updated"
     # Удалена доменная сущность
     ENTITY_DELETED = "entity_deleted"
+    # Запрошена подготовка очистки составов
+    RECIPE_CLEANUP_REQUESTED = "recipe_cleanup_requested"
+    # Очистка составов завершена
+    RECIPES_CLEANED = "recipes_cleaned"
     # Проведена складская операция в журнале
     TRANSACTION_ADDED = "transaction_added"
     # Выполнен HTTP-запрос к Web API
